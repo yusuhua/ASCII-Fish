@@ -1,0 +1,11 @@
+menu "ASCII Fish Configuration"
+
+config AF_DEBUG_SERIAL
+    bool "Enable USB Serial JTAG logs and interactive demo CLI"
+    default y
+    help
+        Enables serial logging and interactive commands (feed, poke, trim, spawn,
+        orient, pause, reset, stats) over USB Serial JTAG. Disable for completely
+        silent release builds.
+
+endmenu
