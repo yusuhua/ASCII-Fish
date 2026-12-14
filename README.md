@@ -7,7 +7,12 @@
 
 本人只是使用Copilot适配了 [LilgGo T-CameraPlus-S3](https://github.com/Xinyuan-LilyGO/T-CameraPlus-S3) V1.1开发板，与此配置相同的开发板理论上也是支持的。
 
-持有相同设备的朋友，如果不想编译，可以直接参考firmware文件夹中flash_args文件的信息，使用我编译好的.bin文件直接烧录~！
+***持有相同设备的朋友，如果不想编译，可以直接参考firmware文件夹中flash_args文件的信息，使用我编译好的.bin文件直接烧录~！***
+
+## 支持内容
+- 按下自定义KEY键，自动往鱼缸顶部中间位置撒鱼食
+- 点击触摸屏，溅起水花泡泡并惊吓附近鱼群冲刺
+- 用手滑动触摸屏，会修剪水草
 
 
 # ASCII-Fish
