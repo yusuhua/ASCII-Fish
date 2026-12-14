@@ -1,3 +1,8 @@
+# 重要声明
+本项目fork自ByCoCandy的优秀项目[ASCII-Fish](https://github.com/ByCoCandy/ASCII-Fish)，请大家支持原作者~！
+本人只是使用Copilot适配了[LilgGo T-CameraPlus-S3 V1.1](https://github.com/Xinyuan-LilyGO/T-CameraPlus-S3)开发板，与此配置相同的开发板理论上也是支持的。
+
+
 # ASCII-Fish
 
 > **ESP32-S3（16 MB Flash + 8 MB QSPI PSRAM）+ 1.3" 240×240 IPS (`ST7789V`) + 45° 分光棱镜 · 开源纯整数 ASCII 霓虹海洋水族箱**<br>
