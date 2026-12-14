@@ -1,7 +1,7 @@
 # 重要声明
-本项目fork自ByCoCandy的优秀项目[ASCII-Fish](https://github.com/ByCoCandy/ASCII-Fish)，请大家支持原作者~！
+本项目fork自ByCoCandy的优秀项目 [ASCII-Fish](https://github.com/ByCoCandy/ASCII-Fish) ，请大家支持原作者~！
 
-本人只是使用Copilot适配了[LilgGo T-CameraPlus-S3 V1.1](https://github.com/Xinyuan-LilyGO/T-CameraPlus-S3)开发板，与此配置相同的开发板理论上也是支持的。
+本人只是使用Copilot适配了 [LilgGo T-CameraPlus-S3](https://github.com/Xinyuan-LilyGO/T-CameraPlus-S3) V1.1开发板，与此配置相同的开发板理论上也是支持的。
 
 
 # ASCII-Fish
