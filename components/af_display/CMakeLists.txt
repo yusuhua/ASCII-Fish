@@ -8,6 +8,7 @@ idf_component_register(
         esp_common
     PRIV_REQUIRES
         driver
+        esp_driver_gpio
         esp_lcd
         esp_timer
         freertos

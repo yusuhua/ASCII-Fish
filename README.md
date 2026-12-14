@@ -1,9 +1,9 @@
 # ASCII-Fish
 
-> **ESP32-C3 + 1.3" 240×240 IPS (`ST7789V`) + 45° 分光棱镜 · 开源纯整数 ASCII 霓虹海洋水族箱**  
-> **Open-source pure-integer, zero-heap ASCII Ocean Aquarium firmware for ESP32-C3 & 45° optical beam-splitter prism cubes.**
+> **ESP32-S3（16 MB Flash + 8 MB QSPI PSRAM）+ 1.3" 240×240 IPS (`ST7789V`) + 45° 分光棱镜 · 开源纯整数 ASCII 霓虹海洋水族箱**<br>
+> **Open-source pure-integer, zero-heap ASCII Ocean Aquarium firmware for ESP32-S3 with 16 MB Flash and 8 MB QSPI PSRAM.**
 
-![MCU](https://img.shields.io/badge/MCU-ESP32--C3-00B4D8?style=flat-square)
+![MCU](https://img.shields.io/badge/MCU-ESP32--S3-00B4D8?style=flat-square)
 ![ESP-IDF](https://img.shields.io/badge/ESP--IDF-v5.5%2B-2EA043?style=flat-square)
 ![Footprint](https://img.shields.io/badge/Engine%20RAM-2.8%20KB-F59E0B?style=flat-square)
 ![Math](https://img.shields.io/badge/Float-0%20(Pure%20Int)-8B5CF6?style=flat-square)
@@ -40,27 +40,34 @@
 ## 硬件清单与接线 · Hardware & Pinout
 
 ### 推荐硬件（BOM）
-- **主控**：`ESP32-C3 SuperMini`（4 MB Flash, 160 MHz, USB-C）
+- **主控**：`ESP32-S3`（16 MB Flash, 8 MB QSPI PSRAM, 240 MHz）
 - **屏幕**：`1.3" 240×240 IPS TFT`（`ST7789V`, 12Pin / 7Pin SPI 接口）
 - **光学件**：45° 半透反射分光棱镜方块（如 4cm 棱镜壳体）
 
-### SPI 接线表（ESP32-C3 SuperMini）
+### SPI 接线表（ESP32-S3）
 
-| 屏幕信号 | ESP32-C3 GPIO | 说明 |
+| 屏幕信号 | ESP32-S3 GPIO | 说明 |
 | :--- | :--- | :--- |
 | `VCC` | `3V3` | 3.3V 供电 |
 | `GND` | `GND` | 共地 |
-| `SCLK / SCL` | `GPIO6` | `SPI2` 原生 IOMUX，40 MHz |
-| `MOSI / SDA` | `GPIO7` | `SPI2` 原生 IOMUX |
-| `CS` | `GPIO10` | 片选 |
-| `DC` | `GPIO4` | 数据/命令切换 |
-| `RST / RES` | `GPIO3` | 低有效硬件复位 |
-| `BLK / BL` | 悬空 / 串电阻接 `3V3` | 硬件常亮（软件 `BL = -1`） |
+| `SCLK / SCL` | `GPIO36` | SPI2 时钟 |
+| `MOSI / SDA` | `GPIO35` | SPI2 数据 |
+| `CS` | `GPIO34` | 片选 |
+| `DC` | `GPIO45` | 数据/命令切换 |
+| `RST / RES` | `GPIO33` | 低有效硬件复位 |
+| `BLK / BL` | `GPIO46` | 软件拉高点亮；GPIO46 是启动绑带脚，背光电路不可干扰复位采样 |
+| `FEED` | `GPIO17` | 自定义按键，按键另一端接 GND（内部上拉、按下有效低） |
+| `TOUCH SDA` | `GPIO1` | CST816S I²C 数据 |
+| `TOUCH SCL` | `GPIO2` | CST816S I²C 时钟 |
+| `TOUCH RST` | `GPIO48` | CST816S 低有效复位 |
+| `TOUCH INT` | `GPIO47` | CST816S 低有效中断 |
+
+> 使用 QSPI PSRAM 配置，避免 OPI PSRAM 对 GPIO33–37 的占用。请确认具体模组的 QSPI PSRAM 接线未占用上述显示引脚。GPIO45/46 是启动绑带脚，外接屏幕电路不可在复位采样时强制其电平。
 
 > 引脚可在 [af_board.h](components/af_display/include/af_board.h) 中按需修改。
 
 ### 分光棱镜偏振与方向预设（`orient <0..7>`）
-LCD 出射光为线偏振光，以 45° 射向分光镜斜面时容易触发布儒斯特角偏振消光。**将 1.3" 屏旋转 90° 安装（默认 `AF_ORIENT_ROT_90 = 4`）可显著提升棱镜反射亮度。**  
+LCD 出射光为线偏振光，以 45° 射向分光镜斜面时容易触发布儒斯特角偏振消光。**屏幕默认从之前的 `ROT_90` 方向再逆时针旋转 90°（`AF_ORIENT_NORMAL = 3`）。**<br>
 驱动内置全部 8 档方向与 `ST7789V` `240×320` 内部显存 `gap=80` 精确补偿，可通过串口 `orient <0..7>` 实时切换并持久化至 NVS：
 
 | 值 | 枚举名 | 说明 | `MADCTL` & 偏移 |
@@ -68,9 +75,9 @@ LCD 出射光为线偏振光，以 45° 射向分光镜斜面时容易触发布�
 | `0` | `AF_ORIENT_ROT_180` | 180° 倒装 | `MX=1, MY=1, MV=0, gap=(0, 80)` |
 | `1` | `AF_ORIENT_PRISM_Y` | 上下镜像 | `MX=0, MY=1, MV=0, gap=(0, 80)` |
 | `2` | `AF_ORIENT_PRISM_X` | 左右镜像 | `MX=1, MY=0, MV=0, gap=(0, 0)` |
-| `3` | `AF_ORIENT_NORMAL` | 0° 正装直视 | `MX=0, MY=0, MV=0, gap=(0, 0)` |
-| **`4`** | **`AF_ORIENT_ROT_90`** | **默认 90° 顺时针（棱镜增亮推荐）** | `MX=1, MY=0, MV=1, gap=(0, 0)` |
-| `5` | `AF_ORIENT_ROT_270` | 270° 旋转 | `MX=0, MY=1, MV=1, gap=(80, 0)` |
+| **`3`** | **`AF_ORIENT_NORMAL`** | **默认：从之前的 ROT_90 方向再逆时针旋转 90°** | `MX=0, MY=0, MV=0, gap=(0, 0)` |
+| `4` | `AF_ORIENT_ROT_90` | 90° 顺时针 | `MX=1, MY=0, MV=1, gap=(0, 0)` |
+| `5` | `AF_ORIENT_ROT_270` | 90° 逆时针 | `MX=0, MY=1, MV=1, gap=(80, 0)` |
 | `6` | `AF_ORIENT_PRISM_90_Y` | 90° + 上下镜像 | `MX=0, MY=0, MV=1, gap=(0, 0)` |
 | `7` | `AF_ORIENT_PRISM_90_X` | 90° + 左右镜像 | `MX=1, MY=1, MV=1, gap=(80, 0)` |
 
@@ -85,7 +92,7 @@ git clone https://github.com/ByCoCandy/ASCII-Fish.git
 cd ASCII-Fish
 
 # 设置目标芯片并编译
-idf.py set-target esp32c3
+idf.py set-target esp32s3
 idf.py build
 
 # 烧录并打开串口交互监视器（替换为你的串口号，如 /dev/ttyACM0 或 COM4）
@@ -96,7 +103,7 @@ idf.py -p /dev/ttyACM0 flash monitor
 ```bash
 bash build.sh <你的Windows用户名>
 ```
-脚本会自动生成整片 4MB 合并镜像 `main.bin` 与 App 镜像 `ascii-fish.bin` 并输出到桌面目录。
+脚本会自动生成整片 16MB 合并镜像 `main.bin` 与 App 镜像 `ascii-fish.bin` 并输出到桌面目录。
 
 ---
 
@@ -115,6 +122,10 @@ bash build.sh <你的Windows用户名>
 | `pause` | 暂停 / 恢复仿真 |
 | `reset` | 重置为默认海域与鱼群 |
 | `stats` | 打印帧耗时、DMA 等待微秒数、实体数量与剩余堆内存 |
+
+自定义按键接到 `GPIO17` 与 GND；每次按下（消抖后）会在屏幕顶端中央投放 3 粒鱼食。
+
+CST816S 触摸屏通过 I²C 接到 `GPIO1/2`，复位与中断分别接 `GPIO48/47`。轻点会戳水并惊吓附近鱼群；拖动会沿轨迹修剪水草。
 
 ---
 
@@ -140,11 +151,12 @@ ASCII-Fish/
 │           ├── fish_renderer.cpp
 │           └── ocean_world.cpp
 ├── main/
-│   ├── main.cpp             # 30 FPS 静态 FreeRTOS 主循环、NVS 方向保存与串口 CLI
+│   ├── main.cpp             # 30 FPS 主循环、触摸手势、NVS 方向保存与串口 CLI
+│   ├── idf_component.yml    # CST816S 触摸驱动依赖
 │   └── Kconfig.projbuild
 ├── docs/screenshots/        # 引擎原生渲染展示图
-├── partitions.csv           # 4MB 简洁分区表
-├── sdkconfig.defaults       # ESP32-C3 160MHz + SPI DMA IRAM 安全配置
+├── partitions.csv           # 16MB 简洁分区表
+├── sdkconfig.defaults       # ESP32-S3 240MHz + 8MB QSPI PSRAM + SPI DMA 配置
 └── build.sh
 ```
 
@@ -168,11 +180,11 @@ g_ocean.render_frame(s_strip_a, s_strip_b, my_lcd_draw_rect_cb, nullptr);
 
 ---
 
-## 实测资源占用 · Footprint (ESP32-C3, ESP-IDF v5.5.4)
+## 实测资源占用 · Footprint (ESP32-S3, ESP-IDF v5.5.4)
 
 | 指标 | 实测值 | 说明 |
 | :--- | ---: | :--- |
-| **App 固件体积** | `258.8 KB` | `4 MB` Flash 剩余 `94%` 空间 |
+| **App 固件体积** | `258.8 KB` | App 分区现为约 `15.9 MB` |
 | **`ascii_ocean` 引擎代码** | `34.1 KB` | 纯整数核心 + 5 种鱼 + 海草 + 泡泡 + 5×7 字库 |
 | **`sizeof(AsciiOceanWorld)`** | `2,880 B` | 零动态堆分配，全静态对象池 |
 | **整机静态 D/IRAM 占用** | `77.1 KB` | 剩余约 **`244 KB`** 可用内存，留足二次开发（Wi-Fi/BLE/传感器）空间 |

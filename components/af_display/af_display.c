@@ -7,6 +7,7 @@
 
 #include <inttypes.h>
 #include <string.h>
+#include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -32,6 +33,7 @@ typedef struct {
     bool                      initialized;     ///< True after `af_display_init()`
     bool                      in_frame;        ///< True inside `begin_frame()`..`end_frame()`
     bool                      spi_bus_owned;   ///< True if `spi_bus_initialize()` succeeded
+    bool                      backlight_configured; ///< True if the backlight GPIO is configured
     const af_panel_ops_t     *ops;             ///< Active panel vtable
     esp_lcd_panel_io_handle_t io;              ///< SPI LCD panel IO handle
     esp_lcd_panel_handle_t    panel;           ///< LCD panel handle
@@ -167,6 +169,10 @@ static esp_err_t clear_locked(uint16_t rgb565_be)
 
 static void cleanup_resources_locked(void)
 {
+    if (s_disp.backlight_configured) {
+        (void)gpio_set_level((gpio_num_t)AF_BOARD_PIN_LCD_BL, 0);
+        s_disp.backlight_configured = false;
+    }
     if (s_disp.dma_sem != NULL) {
         (void)xSemaphoreTake(s_disp.dma_sem, pdMS_TO_TICKS(500U));
     }
@@ -241,6 +247,29 @@ esp_err_t af_display_init(const af_display_config_t *config)
         .rgb565_big_endian = true,
     };
 
+    const gpio_config_t backlight_cfg = {
+        .pin_bit_mask = (1ULL << AF_BOARD_PIN_LCD_BL),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t err = gpio_config(&backlight_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Backlight GPIO init failed: 0x%" PRIx32, (uint32_t)err);
+        cleanup_resources_locked();
+        (void)xSemaphoreGive(mtx);
+        return err;
+    }
+    s_disp.backlight_configured = true;
+    err = gpio_set_level((gpio_num_t)AF_BOARD_PIN_LCD_BL, 0);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Backlight GPIO set failed: 0x%" PRIx32, (uint32_t)err);
+        cleanup_resources_locked();
+        (void)xSemaphoreGive(mtx);
+        return err;
+    }
+
     s_disp.dma_sem = xSemaphoreCreateBinaryStatic(&s_disp.dma_sem_buf);
     if (s_disp.dma_sem == NULL) {
         cleanup_resources_locked();
@@ -270,7 +299,7 @@ esp_err_t af_display_init(const af_display_config_t *config)
         .quadhd_io_num   = -1,
         .max_transfer_sz = (int)(strip_bytes + 64U),
     };
-    esp_err_t err = spi_bus_initialize(AF_DISP_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
+    err = spi_bus_initialize(AF_DISP_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "SPI bus init failed: 0x%" PRIx32, (uint32_t)err);
         cleanup_resources_locked();
@@ -308,6 +337,9 @@ esp_err_t af_display_init(const af_display_config_t *config)
     }
     if (err == ESP_OK) {
         err = esp_lcd_panel_disp_on_off(s_disp.panel, true);
+    }
+    if (err == ESP_OK) {
+        err = gpio_set_level((gpio_num_t)AF_BOARD_PIN_LCD_BL, 1);
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Panel bring-up failed: 0x%" PRIx32, (uint32_t)err);

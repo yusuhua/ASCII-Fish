@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build ascii-fish -> merge 4MB flash binary -> copy to Windows Desktop
+# Build ascii-fish -> merge 16MB flash binary -> copy to Windows Desktop
 # Usage: bash build.sh [windows-user]
 if [ "${BASH_SOURCE[0]:-}" != "$0" ]; then
     bash "${BASH_SOURCE[0]}" "$@"
@@ -11,7 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-DEFAULT_TARGET="esp32c3"
+DEFAULT_TARGET="esp32s3"
 TARGET="${IDF_TARGET:-}"
 CACHED_TARGET=""
 if [ -f build/CMakeCache.txt ]; then

@@ -9,6 +9,10 @@ idf_component_register(
         nvs_flash
         esp_system
         esp_timer
+        esp_driver_gpio
+        esp_driver_i2c
+        esp_lcd
+        esp_lcd_touch_cst816s
         esp_driver_usb_serial_jtag
         freertos
         log

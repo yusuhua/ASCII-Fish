@@ -11,12 +11,18 @@
 #include "af_board.h"
 #include "af_display.h"
 #include "ascii_ocean/ocean_world.hpp"
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
 #include "esp_err.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_touch.h"
+#include "esp_lcd_touch_cst816s.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -37,11 +43,205 @@ static const char *const TAG = "AF_MAIN";
 constexpr uint32_t kTaskStackBytes  = 4096U;
 constexpr UBaseType_t kTaskPriority = 4U;
 constexpr uint32_t kFramePeriodMs   = 33U; // ~30 FPS
+constexpr uint8_t kOrientConfigVersion = 3U;
 
 static StackType_t                  s_task_stack[kTaskStackBytes];
 static StaticTask_t                 s_task_tcb;
 static ascii_ocean::AsciiOceanWorld s_ocean;
 static bool                         s_force_full_next = true;
+static i2c_master_bus_handle_t      s_touch_i2c_bus = nullptr;
+static esp_lcd_panel_io_handle_t    s_touch_io = nullptr;
+static esp_lcd_touch_handle_t      s_touch = nullptr;
+static StaticSemaphore_t            s_touch_sem_buffer;
+static SemaphoreHandle_t            s_touch_sem = nullptr;
+static int                          s_feed_button_candidate = 1;
+static int                          s_feed_button_stable = 1;
+static int64_t                      s_feed_button_candidate_since_us = 0;
+static bool                         s_touch_active = false;
+static bool                         s_touch_dragging = false;
+static int32_t                      s_touch_start_x = 0;
+static int32_t                      s_touch_start_y = 0;
+static int32_t                      s_touch_last_x = 0;
+static int32_t                      s_touch_last_y = 0;
+
+constexpr int64_t kFeedButtonDebounceUs = 40000;
+constexpr int32_t kTouchDragThresholdPx = 12;
+
+struct TouchOrientation {
+  bool swap_xy;
+  bool mirror_x;
+  bool mirror_y;
+};
+
+TouchOrientation touch_orientation(af_orient_e orient) {
+  switch (orient) {
+    case AF_ORIENT_ROT_180:
+      return {false, true, true};
+    case AF_ORIENT_PRISM_Y:
+      return {false, false, true};
+    case AF_ORIENT_PRISM_X:
+      return {false, true, false};
+    case AF_ORIENT_ROT_90:
+      return {true, true, false};
+    case AF_ORIENT_ROT_270:
+      return {true, false, true};
+    case AF_ORIENT_PRISM_90_Y:
+      return {true, false, false};
+    case AF_ORIENT_PRISM_90_X:
+      return {true, true, true};
+    case AF_ORIENT_NORMAL:
+    default:
+      return {false, false, false};
+  }
+}
+
+void set_touch_orientation(af_orient_e orient) {
+  if (s_touch == nullptr) return;
+  const TouchOrientation flags = touch_orientation(orient);
+  ESP_ERROR_CHECK(esp_lcd_touch_set_swap_xy(s_touch, flags.swap_xy));
+  ESP_ERROR_CHECK(esp_lcd_touch_set_mirror_x(s_touch, flags.mirror_x));
+  ESP_ERROR_CHECK(esp_lcd_touch_set_mirror_y(s_touch, flags.mirror_y));
+}
+
+void touch_interrupt_callback(esp_lcd_touch_handle_t /*touch*/) {
+  BaseType_t higher_priority_task_woken = pdFALSE;
+  (void)xSemaphoreGiveFromISR(s_touch_sem, &higher_priority_task_woken);
+  if (higher_priority_task_woken == pdTRUE) {
+    portYIELD_FROM_ISR();
+  }
+}
+
+void init_touch(af_orient_e orient) {
+  s_touch_sem = xSemaphoreCreateBinaryStatic(&s_touch_sem_buffer);
+  ESP_ERROR_CHECK(s_touch_sem == nullptr ? ESP_ERR_NO_MEM : ESP_OK);
+
+  i2c_master_bus_config_t bus_config{};
+  bus_config.i2c_port = I2C_NUM_0;
+  bus_config.sda_io_num = static_cast<gpio_num_t>(AF_BOARD_PIN_TOUCH_SDA);
+  bus_config.scl_io_num = static_cast<gpio_num_t>(AF_BOARD_PIN_TOUCH_SCL);
+  bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
+  bus_config.glitch_ignore_cnt = 7;
+  bus_config.flags.enable_internal_pullup = true;
+  ESP_ERROR_CHECK(i2c_new_master_bus(&bus_config, &s_touch_i2c_bus));
+
+  esp_lcd_panel_io_i2c_config_t io_config{};
+  io_config.dev_addr = ESP_LCD_TOUCH_IO_I2C_CST816S_ADDRESS;
+  io_config.scl_speed_hz = 100000;
+  io_config.control_phase_bytes = 1;
+  io_config.lcd_cmd_bits = 8;
+  io_config.lcd_param_bits = 0;
+  io_config.flags.disable_control_phase = 1;
+  ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(s_touch_i2c_bus, &io_config, &s_touch_io));
+
+  const TouchOrientation flags = touch_orientation(orient);
+  esp_lcd_touch_config_t touch_config{};
+  touch_config.x_max = AF_BOARD_LCD_W_PX - 1U;
+  touch_config.y_max = AF_BOARD_LCD_H_PX - 1U;
+  touch_config.rst_gpio_num = static_cast<gpio_num_t>(AF_BOARD_PIN_TOUCH_RST);
+  touch_config.int_gpio_num = static_cast<gpio_num_t>(AF_BOARD_PIN_TOUCH_INT);
+  touch_config.levels.reset = 0;
+  touch_config.levels.interrupt = 0;
+  touch_config.flags.swap_xy = flags.swap_xy;
+  touch_config.flags.mirror_x = flags.mirror_x;
+  touch_config.flags.mirror_y = flags.mirror_y;
+  touch_config.interrupt_callback = touch_interrupt_callback;
+  ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_cst816s(s_touch_io, &touch_config, &s_touch));
+}
+
+void trim_kelp_along_segment(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+  const int32_t dx = x1 - x0;
+  const int32_t dy = y1 - y0;
+  const int32_t distance = (abs(dx) > abs(dy)) ? abs(dx) : abs(dy);
+  const int32_t steps = (distance + 5) / 6;
+  const int32_t sample_count = (steps > 0) ? steps : 1;
+  for (int32_t i = 0; i <= sample_count; ++i) {
+    const int32_t x = x0 + (dx * i) / sample_count;
+    const int32_t y = y0 + (dy * i) / sample_count;
+    (void)s_ocean.trim_kelp_px(x, y, 4);
+  }
+}
+
+void process_touch_point(int32_t x, int32_t y) {
+  const auto& geom = s_ocean.geometry();
+  x = (x < 0) ? 0 : (x >= geom.disp_w_px ? geom.disp_w_px - 1 : x);
+  y = (y < 0) ? 0 : (y >= geom.disp_h_px ? geom.disp_h_px - 1 : y);
+
+  if (!s_touch_active) {
+    s_touch_active = true;
+    s_touch_dragging = false;
+    s_touch_start_x = x;
+    s_touch_start_y = y;
+    s_touch_last_x = x;
+    s_touch_last_y = y;
+    return;
+  }
+
+  const int32_t from_start_x = x - s_touch_start_x;
+  const int32_t from_start_y = y - s_touch_start_y;
+  if (!s_touch_dragging &&
+      ((from_start_x * from_start_x + from_start_y * from_start_y) >=
+       (kTouchDragThresholdPx * kTouchDragThresholdPx))) {
+    s_touch_dragging = true;
+    trim_kelp_along_segment(s_touch_start_x, s_touch_start_y, x, y);
+  } else if (s_touch_dragging) {
+    trim_kelp_along_segment(s_touch_last_x, s_touch_last_y, x, y);
+  }
+  s_touch_last_x = x;
+  s_touch_last_y = y;
+}
+
+void finish_touch_gesture() {
+  if (s_touch_active && !s_touch_dragging) {
+    s_ocean.poke_water_px(s_touch_last_x, s_touch_last_y, 56);
+  }
+  s_touch_active = false;
+  s_touch_dragging = false;
+}
+
+void poll_touch_events() {
+  if ((s_touch == nullptr) || (xSemaphoreTake(s_touch_sem, 0) != pdTRUE)) return;
+
+  ESP_ERROR_CHECK(esp_lcd_touch_read_data(s_touch));
+  esp_lcd_touch_point_data_t point[1]{};
+  uint8_t point_count = 0U;
+  ESP_ERROR_CHECK(esp_lcd_touch_get_data(s_touch, point, &point_count, 1U));
+  if (point_count > 0U) {
+    process_touch_point(static_cast<int32_t>(point[0].x),
+                        static_cast<int32_t>(point[0].y));
+  } else {
+    finish_touch_gesture();
+  }
+}
+
+void init_feed_button() {
+  const gpio_config_t config = {
+      .pin_bit_mask = (1ULL << AF_BOARD_PIN_FEED_BUTTON),
+      .mode = GPIO_MODE_INPUT,
+      .pull_up_en = GPIO_PULLUP_ENABLE,
+      .pull_down_en = GPIO_PULLDOWN_DISABLE,
+      .intr_type = GPIO_INTR_DISABLE,
+  };
+  ESP_ERROR_CHECK(gpio_config(&config));
+  s_feed_button_stable = gpio_get_level((gpio_num_t)AF_BOARD_PIN_FEED_BUTTON);
+  s_feed_button_candidate = s_feed_button_stable;
+  s_feed_button_candidate_since_us = esp_timer_get_time();
+}
+
+void poll_feed_button() {
+  const int level = gpio_get_level((gpio_num_t)AF_BOARD_PIN_FEED_BUTTON);
+  const int64_t now_us = esp_timer_get_time();
+  if (level != s_feed_button_candidate) {
+    s_feed_button_candidate = level;
+    s_feed_button_candidate_since_us = now_us;
+  } else if ((level != s_feed_button_stable) &&
+             ((now_us - s_feed_button_candidate_since_us) >= kFeedButtonDebounceUs)) {
+    s_feed_button_stable = level;
+    if (s_feed_button_stable == 0) {
+      const auto& geom = s_ocean.geometry();
+      (void)s_ocean.drop_food_px(geom.disp_w_px / 2, 18, 3u);
+    }
+  }
+}
 
 /* ========================================================================== */
 /* NVS Orientation Persistence                                                */
@@ -49,16 +249,53 @@ static bool                         s_force_full_next = true;
 
 af_orient_e load_saved_orient() {
   nvs_handle_t h = 0;
-  if (nvs_open("af_cfg", NVS_READONLY, &h) != ESP_OK) {
+  if (nvs_open("af_cfg", NVS_READWRITE, &h) != ESP_OK) {
     return AF_ORIENT_DEFAULT;
   }
+
+  uint8_t version = 0U;
+  const esp_err_t version_err = nvs_get_u8(h, "orient_rev", &version);
+  const bool needs_migration =
+      (version_err == ESP_ERR_NVS_NOT_FOUND) ||
+      ((version_err == ESP_OK) && (version < kOrientConfigVersion));
+  if ((version_err != ESP_OK) && (version_err != ESP_ERR_NVS_NOT_FOUND)) {
+    ESP_LOGW(TAG, "Failed to read orientation version: 0x%" PRIx32,
+             static_cast<uint32_t>(version_err));
+    nvs_close(h);
+    return AF_ORIENT_DEFAULT;
+  }
+
   uint8_t val = static_cast<uint8_t>(AF_ORIENT_DEFAULT);
   const esp_err_t err = nvs_get_u8(h, "orient", &val);
-  nvs_close(h);
-  if (err == ESP_OK && val < static_cast<uint8_t>(AF_ORIENT_COUNT)) {
-    return static_cast<af_orient_e>(val);
+  const bool has_saved_orient =
+      (err == ESP_OK) && (val < static_cast<uint8_t>(AF_ORIENT_COUNT));
+  af_orient_e orient = has_saved_orient ? static_cast<af_orient_e>(val)
+                                        : AF_ORIENT_DEFAULT;
+
+  if (needs_migration) {
+    const bool legacy_unversioned =
+        (version_err == ESP_ERR_NVS_NOT_FOUND) &&
+        ((orient == AF_ORIENT_ROT_90) || (orient == AF_ORIENT_ROT_270));
+    const bool previous_default =
+        (version_err == ESP_OK) &&
+        (((version == 1U) && (orient == AF_ORIENT_ROT_180)) ||
+         ((version == 2U) && (orient == AF_ORIENT_ROT_90)));
+    if (has_saved_orient && (legacy_unversioned || previous_default)) {
+      orient = AF_ORIENT_DEFAULT;
+      ESP_ERROR_CHECK(nvs_set_u8(h, "orient", static_cast<uint8_t>(orient)));
+    }
+    esp_err_t migration_err = nvs_set_u8(h, "orient_rev", kOrientConfigVersion);
+    if (migration_err == ESP_OK) {
+      migration_err = nvs_commit(h);
+    }
+    if (migration_err != ESP_OK) {
+      ESP_LOGW(TAG, "Failed to migrate orientation settings: 0x%" PRIx32,
+               static_cast<uint32_t>(migration_err));
+    }
   }
-  return AF_ORIENT_DEFAULT;
+
+  nvs_close(h);
+  return orient;
 }
 
 void save_orient(af_orient_e orient) {
@@ -117,7 +354,7 @@ void print_help() {
       "  poke [x] [y]          Poke water and startle fish\n"
       "  trim [x] [y] [r]      Trim swaying ASCII kelp\n"
       "  spawn <0..4> [1..3]   Spawn fish (0=Glow 1=Gold 2=Clown 3=Bass 4=Fly, stage 1..3)\n"
-      "  orient <0..7>         Set & save prism orientation (4=90deg CW default)\n"
+      "  orient <0..7>         Set & save orientation (0=previous view + 90deg CW)\n"
       "  pause                 Toggle simulation pause\n"
       "  reset                 Reset ocean to default fish & kelp\n"
       "  stats                 Print frame timing, entities & free heap\n\n");
@@ -177,6 +414,7 @@ void handle_cli_command(char* line) {
     const auto orient = static_cast<af_orient_e>(o);
     if (af_display_set_orient(orient) == ESP_OK) {
       save_orient(orient);
+      set_touch_orientation(orient);
       s_force_full_next = true;
       std::printf("Orient set & saved to %d\n", o);
     }
@@ -250,6 +488,8 @@ void ocean_task(void* /*arg*/) {
 #if AF_DEBUG_SERIAL
     poll_serial_cli();
 #endif
+    poll_feed_button();
+    poll_touch_events();
 
     s_ocean.step_frame();
 
@@ -283,6 +523,8 @@ extern "C" void app_main(void) {
   }
   ESP_ERROR_CHECK(err);
 
+  init_feed_button();
+
   af_display_config_t disp_cfg{};
   disp_cfg.use_custom_orient = true;
   disp_cfg.initial_orient = load_saved_orient();
@@ -299,6 +541,7 @@ extern "C" void app_main(void) {
   geom.strip_h_px = static_cast<int32_t>(info.strip_h_px);
 
   s_ocean.init(geom, esp_random(), info.rgb565_big_endian);
+  init_touch(disp_cfg.initial_orient);
   s_force_full_next = true;
 
   const TaskHandle_t handle = xTaskCreateStatic(
