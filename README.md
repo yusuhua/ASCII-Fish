@@ -7,6 +7,8 @@
 
 本人只是使用Copilot适配了 [LilgGo T-CameraPlus-S3](https://github.com/Xinyuan-LilyGO/T-CameraPlus-S3) V1.1开发板，与此配置相同的开发板理论上也是支持的。
 
+持有相同设备的朋友，如果不想编译，可以直接参考firmware文件夹的flash_args文件的信息，使用我编译好的.bin文件直接烧录~！
+
 
 # ASCII-Fish
 
