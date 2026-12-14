@@ -16,5 +16,4 @@ Thumbs.db
 *.o
 *.a
 *.elf
-*.bin
 *.map
